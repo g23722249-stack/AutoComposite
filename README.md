@@ -61,7 +61,16 @@ AutoComposite/
 
 ## AI 模型
 
-模型不附在程式裡，也不放進 git。到「模型管理」逐一下載，存到程式資料夾的 `Models\`（不能寫入時改存 `%LOCALAPPDATA%\AutoComposite\Models`）：
+模型不附在程式裡，也不放進 git。到「模型管理」逐一下載。模型資料夾的位置依序取：
+
+1. 「模型管理」→「變更位置並搬移…」設定的資料夾（例如 `D:\AI`，存在 `%LOCALAPPDATA%\AutoComposite\settings.json`）
+2. 環境變數 `AUTOCOMPOSITE_MODELS`
+3. 預設：程式資料夾的 `Models\`（不能寫入時改存 `%LOCALAPPDATA%\AutoComposite\Models`）
+
+預設位置在建置輸出資料夾（`bin\...`）裡，清除建置或切換 Debug／Release 時會找不到模型，建議改到固定的資料夾。
+變更位置時，已安裝的模型會依相同結構搬過去。新位置已有同一個模型的**不同版本**時會先列出兩邊的 commit，由你決定保留新位置的版本、覆蓋，或取消；不會默默覆蓋。搬移先複製並核對大小，全部成功才刪除原位置。設定的資料夾無法使用（例如外接硬碟沒接）時，程式會提醒並暫時改用預設位置。
+
+資料夾結構：
 
 ```
 Models/

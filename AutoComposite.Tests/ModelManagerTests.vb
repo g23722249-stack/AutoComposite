@@ -85,7 +85,7 @@ Public Class ModelManagerTests
         Return Convert.ToHexString(SHA256.HashData(b)).ToLowerInvariant()
     End Function
 
-    Private Shared Function WriteManifest(dir As String, Optional license As String = "mit", Optional commercial As String = "allowed") As String
+    Friend Shared Function WriteManifest(dir As String, Optional license As String = "mit", Optional commercial As String = "allowed") As String
         Dim m As New ModelManifest With {
             .Id = "toon", .Name = "ToonOut", .Purpose = "segmentation", .Repo = "owner/toon", .Revision = "main",
             .License = New ManifestLicense With {.Expected = license, .CommercialUse = commercial},

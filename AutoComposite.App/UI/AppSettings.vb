@@ -12,6 +12,8 @@ Friend NotInheritable Class AppSettings
     ''' <summary>預覽長邊上限（0 = 依畫布大小）。</summary>
     Public Property PreviewMaxSide As Integer = 0
     Public Property JpegQuality As Integer = 95
+    ''' <summary>模型資料夾；空字串＝預設（環境變數 AUTOCOMPOSITE_MODELS，否則程式資料夾的 Models\）。</summary>
+    Public Property ModelsDirectory As String = ""
     ''' <summary>第一次啟動時已經問過要不要開教學。</summary>
     Public Property TutorialOffered As Boolean
 
