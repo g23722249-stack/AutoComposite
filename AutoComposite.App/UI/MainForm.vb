@@ -46,7 +46,7 @@ Partial Friend NotInheritable Class MainForm
         Font = New Font("Microsoft JhengHei UI", 9)
 
         Dim shipped = Path.Combine(AppContext.BaseDirectory, "ModelManifests")
-        _models = New ModelManager(ModelManager.DefaultRoot(), Nothing, shipped)
+        _models = OpenModelManager(shipped)
         _services = CompositeServices.Create(_codec, _models)
         _wf = New CompositeWorkflow(_services)
         _scheduler = New RenderScheduler(Me, _services.Renderer)
@@ -559,7 +559,7 @@ Partial Friend NotInheritable Class MainForm
     End Sub
 
     Private Sub ShowModelManager(focusId As String)
-        Using f As New ModelManagerForm(_models, _settings, focusId)
+        Using f As New ModelManagerForm(_models, _settings, focusId, AddressOf _services.UnloadModels, AddressOf RestartForNewModelFolder)
             f.ShowDialog(Me)
         End Using
         _services.UnloadModels()
@@ -623,8 +623,36 @@ Partial Friend NotInheritable Class MainForm
         _tutorial.Activate()
     End Sub
 
+    ''' <summary>
+    ''' 依設定開啟模型資料夾。設定的位置無法使用（例如外接硬碟沒接上）時改用預設位置並提醒，不讓程式起不來。
+    ''' </summary>
+    Private Function OpenModelManager(shipped As String) As ModelManager
+        Dim root = ModelRelocation.ResolveRoot(_settings.ModelsDirectory)
+        Try
+            Return New ModelManager(root, Nothing, shipped)
+        Catch ex As Exception When TypeOf ex Is IO.IOException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is NotSupportedException
+            AppLog.Error($"模型資料夾 {root} 無法使用，暫時改用預設位置", ex)
+            _modelRootWarning = $"設定的模型資料夾 {root} 無法使用（{ex.Message}），這次暫時改用預設位置。請確認磁碟已連接，或到「模型管理」重新設定。"
+            Return New ModelManager(ModelManager.DefaultRoot(), Nothing, shipped)
+        End Try
+    End Function
+
+    Private _modelRootWarning As String
+
+    ''' <summary>模型資料夾改變後重新啟動程式（模型、服務都依資料夾建立）。</summary>
+    Friend Sub RestartForNewModelFolder()
+        _settings.Save()
+        Application.Restart()
+        Environment.Exit(0)
+    End Sub
+
     Protected Overrides Sub OnShown(e As EventArgs)
         MyBase.OnShown(e)
+        If _modelRootWarning IsNot Nothing Then
+            MessageBox.Show(Me, _modelRootWarning, "模型資料夾", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        ElseIf Not _models.Manifests.Any(Function(m) m.Purpose = "segmentation" AndAlso m.Installable AndAlso _models.GetStatus(m.Id).IsInstalled) Then
+            SetStatus($"尚未安裝去背模型：請按工具列的「模型管理」下載（模型資料夾：{_models.RootDirectory}）。透明背景的 PNG 人物不需要模型。")
+        End If
         If Not _settings.TutorialOffered AndAlso _wf.Scene.Background Is Nothing Then
             _settings.TutorialOffered = True
             _settings.Save()

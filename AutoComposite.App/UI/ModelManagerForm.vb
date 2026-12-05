@@ -19,10 +19,15 @@ Friend NotInheritable Class ModelManagerForm
     Private ReadOnly _progressText As New Label() With {.Dock = DockStyle.Bottom, .Height = 22}
     Private ReadOnly _buttons As New List(Of Button)()
     Private _cts As CancellationTokenSource
+    Private ReadOnly _unloadModels As Action
+    Private ReadOnly _restart As Action
+    Private ReadOnly _folderText As New Label() With {.AutoSize = True, .Padding = New Padding(0, 8, 0, 0)}
 
-    Public Sub New(models As ModelManager, settings As AppSettings, focusId As String)
+    Public Sub New(models As ModelManager, settings As AppSettings, focusId As String, unloadModels As Action, restart As Action)
         _models = models
         _settings = settings
+        _unloadModels = unloadModels
+        _restart = restart
         Text = "模型管理"
         Width = 980 : Height = 660
         StartPosition = FormStartPosition.CenterParent
@@ -52,8 +57,14 @@ Friend NotInheritable Class ModelManagerForm
         AddHandler cancel.Click, Sub() _cts?.Cancel()
         bar.Controls.Add(cancel)
 
+        ' 模型資料夾：顯示目前位置，可以改到其他磁碟並把已安裝的模型搬過去。
+        Dim folderBar As New FlowLayoutPanel() With {.Dock = DockStyle.Top, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True, .Padding = New Padding(0, 2, 0, 2)}
+        _folderText.Text = $"模型資料夾：{_models.RootDirectory}" & If(String.IsNullOrEmpty(_settings.ModelsDirectory), "（預設）", "")
+        folderBar.Controls.AddRange({_folderText, MakeButton("變更位置並搬移…", AddressOf ChangeFolder), MakeButton("恢復預設位置…", AddressOf ResetFolder)})
+
         Controls.Add(_details)
         Controls.Add(bar)
+        Controls.Add(folderBar)
         Controls.Add(_list)
         Controls.Add(_progressText)
         Controls.Add(_progress)
@@ -255,6 +266,82 @@ Friend NotInheritable Class ModelManagerForm
         End Try
         RefreshList(m.Id)
     End Sub
+
+    ' ---------------- 模型資料夾 ----------------
+
+    Private Async Function ChangeFolder() As Task
+        Using dlg As New FolderBrowserDialog With {.Description = "選擇新的模型資料夾（已安裝的模型會依相同結構搬過去）", .UseDescriptionForTitle = True, .ShowNewFolderButton = True}
+            If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
+            Await RelocateTo(dlg.SelectedPath, dlg.SelectedPath)
+        End Using
+    End Function
+
+    Private Async Function ResetFolder() As Task
+        If String.IsNullOrEmpty(_settings.ModelsDirectory) Then
+            MessageBox.Show(Me, "目前已經是預設位置。", Text) : Return
+        End If
+        Await RelocateTo(ModelRelocation.ResolveRoot(""), "")
+    End Function
+
+    ''' <summary>
+    ''' 先建立搬移計畫並顯示給使用者：有版本衝突時列出兩邊的版本，由使用者選擇保留新位置的版本或覆蓋，預設取消。
+    ''' 確認後才搬移，成功後儲存設定並重新啟動程式。
+    ''' </summary>
+    Private Async Function RelocateTo(target As String, settingValue As String) As Task
+        Dim oldSetting = _settings.ModelsDirectory
+        Dim plan = ModelRelocation.Plan(_models, target)
+        Dim nl = Environment.NewLine
+        If plan.Blockers.Count > 0 Then
+            _settings.ModelsDirectory = oldSetting
+            MessageBox.Show(Me, plan.Describe(), "無法變更模型資料夾", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+        Dim resolution = ConflictResolution.KeepTarget
+        If plan.Conflicts.Count > 0 Then
+            ' 版本衝突：先告訴使用者，由使用者決定。
+            Dim r = MessageBox.Show(Me, plan.Describe() & nl & "新位置已經有不同版本的模型。" & nl & nl &
+                                    "「是」：保留新位置的版本（目前位置的這些模型留在原處，不搬也不刪）" & nl &
+                                    "「否」：用目前的版本覆蓋新位置" & nl &
+                                    "「取消」：不做任何變更",
+                                    "版本衝突", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button3)
+            If r = DialogResult.Cancel Then _settings.ModelsDirectory = oldSetting : Return
+            resolution = If(r = DialogResult.Yes, ConflictResolution.KeepTarget, ConflictResolution.OverwriteTarget)
+        ElseIf MessageBox.Show(Me, plan.Describe() & nl & "確定要變更模型資料夾並搬移嗎？完成後程式會重新啟動。", "變更模型資料夾",
+                               MessageBoxButtons.OKCancel, MessageBoxIcon.Question) <> DialogResult.OK Then
+            _settings.ModelsDirectory = oldSetting
+            Return
+        End If
+
+        _unloadModels?.Invoke() ' 模型檔被推論工作階段開著時無法搬移
+        _cts = New CancellationTokenSource()
+        SetBusy(True)
+        Try
+            Dim prog As New Progress(Of DownloadProgress)(
+                Sub(p)
+                    If p.OverallTotal > 0 Then _progress.Maximum = 1000 : _progress.Value = CInt(Math.Clamp(p.OverallDone * 1000 \ p.OverallTotal, 0, 1000))
+                    _progressText.Text = $"{p.Message}：{p.FileName}　{p.OverallDone / 1048576.0:0} / {p.OverallTotal / 1048576.0:0} MB"
+                End Sub)
+            Dim token = _cts.Token
+            Await Task.Run(Sub() ModelRelocation.Execute(_models, plan, resolution, prog, token))
+            _settings.ModelsDirectory = settingValue
+            _settings.Save()
+            _cts.Dispose() : _cts = Nothing
+            MessageBox.Show(Me, $"模型資料夾已改為：{plan.TargetRoot}{nl}程式將重新啟動。", Text, MessageBoxButtons.OK, MessageBoxIcon.Information)
+            _restart?.Invoke()
+        Catch ex As OperationCanceledException
+            _settings.ModelsDirectory = oldSetting
+            _progressText.Text = "已取消搬移，原位置的模型沒有變動。"
+        Catch ex As Exception
+            _settings.ModelsDirectory = oldSetting
+            AppLog.Error("搬移模型資料夾失敗", ex)
+            _progressText.Text = "搬移失敗，原位置的模型沒有變動：" & ex.Message
+            MessageBox.Show(Me, _progressText.Text, "搬移失敗", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        Finally
+            _cts?.Dispose()
+            _cts = Nothing
+            SetBusy(False)
+        End Try
+    End Function
 
     Private Sub OpenFolder()
         Dim m = Selected
